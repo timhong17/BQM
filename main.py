@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
 from data import TW, STATE, ROOT, fm, fundamentals
+from official import Official
 from strategy import technical, score, holding
 
 def read(name):
@@ -44,6 +45,7 @@ def report(now,limit=None):
     last=index[-1]['date']
     fresh=last==str(day) and now.hour>=14
     history=audit.load(STATE)
+    official=Official()
     quotes={}
     pending={r['code'] for r in history if 'net' not in r or r['sim']['status'] in ('等候限價','已減半','持有中')}
     results=[]
@@ -53,6 +55,10 @@ def report(now,limit=None):
         try:
             if not re.fullmatch(r'\d{4}',c): raise ValueError('股票代碼格式')
             bars=fm(c,day)
+            if c in codes:
+                if len({r['date'] for r in bars})!=len(bars): raise ValueError('重複行情')
+                m=watch[c]['market'].strip().lower()
+                official.quote(c,m,last,bars[-1])
             quotes[c]={r['date']:r for r in bars}
             if c not in codes and c not in held: return
             t=technical(bars,index)
@@ -60,9 +66,8 @@ def report(now,limit=None):
                 try: notes.append(holding(held[c],bars))
                 except Exception: notes.append(c+' 持股資料需檢查')
             if c not in codes: return
-            m=watch[c]['market'].strip().lower()
-            if m not in ('tpe','tpex'): raise ValueError('市場代號錯誤')
             f=fundamentals(c,m,day)
+            official.finance(c,m,f)
             a=score(t,f,reviews.get(c,{}),day,fresh)
             results.append(dict(code=c,name=watch[c]['name'][:10].replace('*',''),sector=watch[c].get('sector','')[:8],tech=t,finance=f,**a))
         except Exception as e:
@@ -75,7 +80,9 @@ def report(now,limit=None):
     checks,metrics=audit.update(history,results,quotes,index,fresh)
     passed=sum(not x['blocked'] for x in results)
     lines=[f"**BQM-20 科技股日報｜{day}**",f"行情 {last}｜加權 {index[-1]['close']:,.2f}（{index[-1]['close']/index[-2]['close']-1:+.2%}）",
-           f"清單 {len(codes)} 檔｜完成 {len(results)}｜符合 {passed}"]
+           f"清單 {len(codes)} 檔｜價量、營收及財報核對通過 {len(results)}｜符合 {passed}"]
+    excluded=sorted(set(codes).intersection(errors))
+    if excluded: lines.append('資料未通過，排除 '+'、'.join(excluded)+'（原因見報告 JSON）')
     lines.extend(checks)
     if results:
         above=sum(x['tech']['price']>x['tech']['ma20'] for x in results)
@@ -97,7 +104,6 @@ def report(now,limit=None):
             f"ROIC {f['roic']:.1f}%｜WACC {f['wacc']:.1f}%｜動能 {x['parts']['動能']}/10",
             f"月線試算 {x['entry']:g} → 停利 {a:g} / {b:g}｜停損 {s:g}",
             '、'.join(x['blocked']) if x['blocked'] else '事件 '+x['event'][:36]])
-    if errors: lines.append('缺資料 '+', '.join(sorted(errors)[:10])+'，詳見報告 JSON')
     lines.append('月線價僅供試算，成交後依成本重算。盤後追蹤，未含稅費，不自動下單。')
     message='\n'.join(lines)
     if len(message.encode('utf-16-le'))>4000:

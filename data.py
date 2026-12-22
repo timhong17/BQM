@@ -75,7 +75,9 @@ def fundamentals(code,market,day):
     def yoy(k):
         old=v(quarter,k,4)
         return (v(quarter,k)/old-1)*100 if old>0 else None
-    rev={int(r["revenue_year"])*12+int(r["revenue_month"]):float(r["revenue"]) for r in fm(code,day,True)}
+    monthly=fm(code,day,True)
+    rev={int(r["revenue_year"])*12+int(r["revenue_month"]):float(r["revenue"]) for r in monthly}
+    if len(rev)!=len(monthly): raise ValueError("月營收重複")
     j=max(rev)
     if day.year*12+day.month-j not in ([1,2] if day.day<=10 else [1]):
         raise ValueError("營收尚未更新")
@@ -87,7 +89,14 @@ def fundamentals(code,market,day):
         try:
             if num(x)>0: pe5.append(num(x))
         except ValueError: pass
-    return dict(period=str(end),month=f"{(j-1)//12}-{(j-1)%12+1:02}",rev=growth(1),rev3=growth(3),
+    q=end.month//3
+    if quarter["Fiscal Quarter"][:q] != [f"Q{i} {end.year}" for i in range(q,0,-1)]:
+        raise ValueError("年初至今季報缺漏")
+    income=["Revenue Revenue Growth","Gross Profit Gross Profit Growth","Operating Income Operating Income Growth"]
+    balance=["Total Assets","Total Liabilities","Total Current Assets","Total Current Liabilities"]
+    return dict(audit_months=[[rev[j-i],rev[j-i-12]] for i in range(3)],
+        audit_income=[sum(v(quarter,k,i) for i in range(q)) for k in income],
+        audit_balance=[v(bal,k) for k in balance],period=str(end),month=f"{(j-1)//12}-{(j-1)%12+1:02}",rev=growth(1),rev3=growth(3),
         eps_yoy=yoy("Earnings Per Share EPS Growth"),op_yoy=yoy("Operating Income Operating Income Growth"),
         gm_change=v(quarter,"Gross Margin")-v(quarter,"Gross Margin",4),
         roe=series(ratio,"Return on Equity (ROE)",5),roic3=series(ratio,"Return on Invested Capital (ROIC)",3),

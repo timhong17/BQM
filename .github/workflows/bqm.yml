@@ -43,6 +43,14 @@ jobs:
       - name: Taiwan date
         id: clock
         run: echo "day=$(date +%F)" >> "$GITHUB_OUTPUT"
+      - name: Restore previous tracking ledger
+        if: env.MODE != 'test'
+        uses: actions/cache/restore@v5
+        with:
+          path: ledger.json
+          key: bqm-ledger-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bqm-ledger-v1-
       - name: Check today's delivery
         if: env.MODE == 'send'
         id: previous
@@ -66,6 +74,12 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: python main.py --send
+      - name: Cache tracking ledger
+        if: success() && env.MODE == 'send' && steps.previous.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ledger.json
+          key: bqm-ledger-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Remember delivery
         if: success() && env.MODE == 'send' && steps.previous.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
@@ -78,6 +92,7 @@ jobs:
         with:
           name: BQM20-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
+            reports/*.csv
             reports/*.txt
             reports/*.json
           retention-days: 7

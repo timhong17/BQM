@@ -1,3 +1,4 @@
+import audit
 import argparse, csv, json, os, re, time, sys, fcntl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -42,6 +43,9 @@ def report(now,limit=None):
     if len(index)<61: raise ValueError('加權指數資料不足')
     last=index[-1]['date']
     fresh=last==str(day) and now.hour>=14
+    history=audit.load(STATE)
+    quotes={}
+    pending={r['code'] for r in history if 'net' not in r or r['sim']['status'] in ('等候限價','已減半','持有中')}
     results=[]
     errors={}
     notes=[]
@@ -49,6 +53,8 @@ def report(now,limit=None):
         try:
             if not re.fullmatch(r'\d{4}',c): raise ValueError('股票代碼格式')
             bars=fm(c,day)
+            quotes[c]={r['date']:r for r in bars}
+            if c not in codes and c not in held: return
             t=technical(bars,index)
             if c in held:
                 try: notes.append(holding(held[c],bars))
@@ -64,11 +70,13 @@ def report(now,limit=None):
             if c in held and not any(n.startswith(c) for n in notes):
                 notes.append(c+' 持股行情無法確認')
     with ThreadPoolExecutor(3) as pool:
-        list(pool.map(scan,list(dict.fromkeys(codes+list(held)))))
+        list(pool.map(scan,list(dict.fromkeys(codes+list(held)+sorted(pending)))))
     results.sort(key=lambda x:(bool(x['blocked']),-x['score'],x['code']))
+    checks,metrics=audit.update(history,results,quotes,index,fresh)
     passed=sum(not x['blocked'] for x in results)
     lines=[f"**BQM-20 科技股日報｜{day}**",f"行情 {last}｜加權 {index[-1]['close']:,.2f}（{index[-1]['close']/index[-2]['close']-1:+.2%}）",
            f"清單 {len(codes)} 檔｜完成 {len(results)}｜符合 {passed}"]
+    lines.extend(checks)
     if results:
         above=sum(x['tech']['price']>x['tech']['ma20'] for x in results)
         leader=max(results,key=lambda x:x['tech']['relative'])
@@ -94,7 +102,7 @@ def report(now,limit=None):
     message='\n'.join(lines)
     if len(message.encode('utf-16-le'))>4000:
         message=message.encode('utf-16-le')[:3840].decode('utf-16-le','ignore').rsplit('\n',1)[0]+'\n內容較長，完整明細請見報告 JSON。'
-    return message,dict(date=str(day),asof=last,results=results,errors=errors,holdings=notes)
+    return message,dict(date=str(day),asof=last,results=results,errors=errors,holdings=notes,audit=metrics,_ledger=history)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -118,7 +126,8 @@ def run(args):
     marker=stem.with_suffix('.sent')
     if args.send:
         if args.limit is not None: raise ValueError('限量試跑只可預覽')
-        if marker.exists(): print('今日已送出'); return
+        sent_day=STATE/'.sent-day'
+        if marker.exists() or (sent_day.exists() and sent_day.read_text().strip()==str(now.date())): print('今日已送出'); return
         webhook()
     try:
         msg,details=report(now,args.limit)
@@ -126,6 +135,10 @@ def run(args):
         msg=f'BQM-20｜{now.date()} 報告無法產生，請檢查網路、資料來源或 CSV。未發出交易訊號。'
         details={'error':type(exc).__name__,'message':str(exc)[:90]}
     if not args.send: stem=folder/(str(now.date())+'-preview')
+    ledger=details.pop('_ledger',None)
+    if ledger:
+        audit.export(ledger,stem.with_suffix('.csv'))
+        stem.with_suffix('.ledger.json').write_text(json.dumps(ledger,ensure_ascii=False,allow_nan=False),encoding='utf8')
     stem.with_suffix('.json').write_text(json.dumps(details,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf8')
     stem.with_suffix('.txt').write_text(msg,encoding='utf8')
     print('已完成評分',len(details.get('results',[])),'檔，資料缺漏',len(details.get('errors',{})),'檔',flush=True)
@@ -134,6 +147,11 @@ def run(args):
     if args.send:
         send(msg)
         if details.get('results'):
+            if ledger:
+                tmp=STATE/'ledger.tmp'
+                tmp.write_bytes(stem.with_suffix('.ledger.json').read_bytes())
+                tmp.replace(STATE/'ledger.json')
+                sent_day.write_text(str(now.date()))
             marker.write_text(now.isoformat())
             print('Discord 日報已送出')
     if not details.get('results'): sys.exit(2)
